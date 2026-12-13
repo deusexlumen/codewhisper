@@ -1,4 +1,4 @@
-﻿import hashlib
+import asyncio
 import json
 from pathlib import Path
 import sys
@@ -16,15 +16,18 @@ class Session:
     async def send_tool_response(self, **kw):
         self.responses.extend(kw["function_responses"])
 
-def setup(tmp_path, enabled=True, enable_tools=True):
+def setup(tmp_path, enabled=True, enable_tools=True, approval=True):
     config=AppConfig(api_key="test-key")
     config.bridge_enabled=enabled
     config.bridge_command=[sys.executable,str(AGENT),str(tmp_path)]
     config.bridge_projects=["allowed"]
     transcript=[]
+    async def approve(proposal):
+        return approval is True
     session=GeminiLiveSession(config,object(),lambda _:None,
                     on_tool_call=lambda name,result:transcript.append((name,result)),
-                    enable_tools=enable_tools)
+                    on_bridge_approval=approve if approval is not None else None,
+                    bridge_receipt_dir=tmp_path/"receipts", enable_tools=enable_tools)
     return session,transcript
 
 def names(session):
@@ -42,9 +45,9 @@ async def test_voice_tools_disabled_and_direct_call_denied(tmp_path,enabled,enab
     assert not (tmp_path/"jobs.json").exists()
 
 @pytest.mark.asyncio
-async def test_voice_retries_same_content_after_reconnect(tmp_path):
+async def test_distinct_approvals_and_exact_retry_after_reconnect(tmp_path):
     a,transcript=setup(tmp_path)
-    assert {"bridge_list_projects","bridge_submit_review","bridge_task_status"} <= names(a)
+    assert {"bridge_list_projects","bridge_submit_review","bridge_task_status","bridge_retry_review"} <= names(a)
     wire=Session()
     args={"project":"allowed","task":"Check this synthetic project"}
     await a._run_tool_call(wire,SimpleNamespace(id="1",name="bridge_submit_review",args=args))
@@ -52,11 +55,62 @@ async def test_voice_retries_same_content_after_reconnect(tmp_path):
     assert result["status"]=="queued"
     assert result["task_id"] in transcript[-1][1]
     b,_=setup(tmp_path)
-    await b._run_tool_call(wire,SimpleNamespace(id="2",name="bridge_submit_review",args=args))
+    await b._run_tool_call(wire,SimpleNamespace(id="2",name="bridge_retry_review",args={"task_id":result["task_id"]}))
     assert json.loads(wire.responses[-1].response["output"])==result
     await b._run_tool_call(wire,SimpleNamespace(id="3",name="bridge_task_status",args={"task_id":result["task_id"]}))
     assert json.loads(wire.responses[-1].response["output"])["task_id"]==result["task_id"]
     assert len(json.loads((tmp_path/"jobs.json").read_text()))==1
+    await b._run_tool_call(wire,SimpleNamespace(id="4",name="bridge_submit_review",args=args))
+    second=json.loads(wire.responses[-1].response["output"])
+    assert second["task_id"]!=result["task_id"]
+    assert len(json.loads((tmp_path/"jobs.json").read_text()))==2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approval", [False,None])
+async def test_model_cannot_submit_without_local_confirmation(tmp_path,approval):
+    agent,_=setup(tmp_path,approval=approval)
+    wire=Session()
+    await agent._run_tool_call(wire,SimpleNamespace(id="1",name="bridge_submit_review",
+                            args={"project":"allowed","task":"Check"}))
+    assert not (tmp_path/"jobs.json").exists()
+    assert not (tmp_path/"receipts").exists()
+    if approval is None:
+        assert "bridge_submit_review" not in names(agent)
+    else:
+        assert json.loads(wire.responses[-1].response["output"])["status"]=="not_approved"
+
+
+@pytest.mark.asyncio
+async def test_approval_receipt_visible_before_dispatch_and_survives_cancel(tmp_path,monkeypatch):
+    agent,transcript=setup(tmp_path)
+    accepted=asyncio.Event()
+    real_submit=agent.bridge.submit_review
+    async def delayed(project,task,request_id):
+        paths=list((tmp_path/"receipts").glob("*.json"))
+        assert len(paths)==1
+        receipt=json.loads(paths[0].read_text())
+        assert receipt["request_id"]==request_id
+        assert receipt["task_id"] in transcript[-1][1]
+        await real_submit(project,task,request_id)
+        accepted.set()
+        await asyncio.Event().wait()
+    monkeypatch.setattr(agent.bridge,"submit_review",delayed)
+    wire=Session()
+    task=asyncio.create_task(agent._run_tool_call(wire,SimpleNamespace(
+        id="1",name="bridge_submit_review",args={"project":"allowed","task":"Check"})))
+    await asyncio.wait_for(accepted.wait(),3)
+    task.cancel()
+    await asyncio.gather(task,return_exceptions=True)
+    receipt=json.loads(next((tmp_path/"receipts").glob("*.json")).read_text())
+    assert receipt["task_id"] in transcript[-1][1]
+    assert len(json.loads((tmp_path/"jobs.json").read_text()))==1
+    restored,_=setup(tmp_path)
+    await restored._run_tool_call(wire,SimpleNamespace(id="2",name="bridge_retry_review",
+                                args={"task_id":receipt["task_id"]}))
+    assert json.loads(wire.responses[-1].response["output"])["task_id"]==receipt["task_id"]
+    assert len(json.loads((tmp_path/"jobs.json").read_text()))==1
+
 
 def test_voice_config_is_opt_in_and_loads_fixed_command(tmp_path):
     path=tmp_path/"config.json"

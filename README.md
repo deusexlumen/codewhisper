@@ -312,10 +312,17 @@ not model-controlled inputs. Defaults are disabled/empty. The adapter pins
 `opencode/deepseek-v4.1-flash-free`; if unavailable it must not select a different model.
 Gemini Live itself may incur charges under your existing account.
 
-Identical project and objective text map to the same persistent request key even after
-a reconnect. To deliberately request a fresh review, specify a distinguishable objective
-(e.g. a new revision). A lost response is not a failure of the queued job; retry the same
-objective or query the returned task ID. A queued status is not a completed review.
+Each new review requires an explicit local confirmation dialog showing the exact
+project, objective and new task ID. Repeated wording is not a retry key. Without
+confirmation (including timeout, dismissal, or Discord), no job is submitted.
+
+Before dispatch, an approved request receipt is saved in
+`sessions/bridge-receipts/<task_id>.json` and the task ID is shown locally.
+Use the task ID to retrieve status or request `bridge_retry_review`, which
+requires confirmation and resends only the exact saved request with the same ID.
+A cancelled Live tool call or lost connection is not a cancellation of an accepted
+durable job: check its saved ID; use the Bridge control center to explicitly cancel
+the job. No automatic replay. A queued status is not a completed review.
 
 The MCP transport and SDK tool wiring have offline tests. A real spoken Gemini Live
 roundtrip still requires explicit live acceptance.

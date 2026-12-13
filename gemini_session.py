@@ -15,13 +15,14 @@ import asyncio
 import json
 import logging
 import re
-from typing import TYPE_CHECKING, Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable, Awaitable
 
 from google import genai
 from google.genai import types
 
 import dev_tools
-from bridge_client import BridgeClient, run_voice_tool, voice_declarations
+from bridge_client import BridgeClient, ReviewProposal, run_voice_tool, voice_declarations
 from config import AppConfig
 from reconnect import ReconnectPolicy, is_fatal
 
@@ -69,6 +70,8 @@ class GeminiLiveSession:
         enable_tools: bool = True,
         auto_reconnect: bool = True,
         policy: ReconnectPolicy | None = None,
+        on_bridge_approval: Callable[[ReviewProposal], Awaitable[bool]] | None = None,
+        bridge_receipt_dir: Path | None = None,
     ):
         self.config = config
         self.audio = audio
@@ -78,9 +81,11 @@ class GeminiLiveSession:
         # Discord-Bridge schaltet das ab: dort könnte jede Person im Kanal
         # pytest/git auf dem Host-Rechner auslösen.
         self.enable_tools = enable_tools
+        self.on_bridge_approval = on_bridge_approval
+        self.bridge_receipt_dir = Path(bridge_receipt_dir or Path("sessions") / "bridge-receipts")
         self.bridge = (BridgeClient(config.bridge_command, config.bridge_projects)
                        if enable_tools and config.bridge_enabled is True and config.bridge_command
-                       and config.bridge_projects else None)
+                       and config.bridge_projects and on_bridge_approval is not None else None)
         self.auto_reconnect = auto_reconnect
         self.policy = policy or ReconnectPolicy()
         self.session = None  # aktive Verbindung (für spätere Text-Einspeisung)
@@ -336,7 +341,9 @@ class GeminiLiveSession:
             if call.name.startswith("bridge_"):
                 if self.bridge is None:
                     raise RuntimeError("Bridge disabled")
-                result = await run_voice_tool(self.bridge, call.name, args)
+                result = await run_voice_tool(self.bridge, call.name, args,
+                    approve=self.on_bridge_approval, receipt_dir=self.bridge_receipt_dir,
+                    notify=self.on_tool_call)
                 result_text = json.dumps(result, ensure_ascii=False)
             elif call.name == dev_tools.TOOL_NAME:
                 result_text = await dev_tools.run_tool(command)
