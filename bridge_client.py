@@ -29,6 +29,15 @@ class ReviewProposal:
     task: str
     retry: bool = False
 
+    @staticmethod
+    def bound_id(nonce, project, task):
+        payload = json.dumps([nonce, project, task], ensure_ascii=False, separators=(",", ":"))
+        return nonce + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+    @classmethod
+    def create(cls, project, task):
+        return cls(cls.bound_id(uuid.uuid4().hex, project, task), project, task)
+
     @property
     def task_id(self):
         return request_task_id(self.request_id)
@@ -51,7 +60,9 @@ class ReviewProposal:
         try:
             data = json.loads((Path(directory) / (task_id + ".json")).read_text(encoding="utf-8"))
             proposal = cls(data["request_id"], data["project"], data["task"], retry=True)
-            if data["task_id"] != task_id or proposal.task_id != task_id:
+            if (data["task_id"] != task_id or proposal.task_id != task_id
+                    or not re.fullmatch(r"[0-9a-f]{64}", proposal.request_id)
+                    or proposal.request_id != cls.bound_id(proposal.request_id[:32], proposal.project, proposal.task)):
                 raise BridgeError("Receipt identity mismatch")
             return proposal
         except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -199,7 +210,7 @@ async def run_voice_tool(client, name, args, *, approve=None, receipt_dir=None, 
         return await client.task_status(args["task_id"])
     if name == "bridge_submit_review" and set(args) == {"project", "task"}:
         client.validate_review(args["project"], args["task"])
-        proposal = ReviewProposal(uuid.uuid4().hex, args["project"], args["task"].strip())
+        proposal = ReviewProposal.create(args["project"], args["task"].strip())
     elif name == "bridge_retry_review" and set(args) == {"task_id"}:
         if receipt_dir is None:
             raise BridgeError("Approval receipts disabled")

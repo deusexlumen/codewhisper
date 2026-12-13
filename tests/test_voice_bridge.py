@@ -166,3 +166,18 @@ async def test_cancelled_old_call_cannot_remove_new_call_with_same_id(tmp_path, 
     finally:
         gate.set()
         await asyncio.gather(new,return_exceptions=True)
+
+@pytest.mark.asyncio
+async def test_changed_receipt_cannot_reuse_original_id(tmp_path):
+    agent,_=setup(tmp_path)
+    wire=Session()
+    await agent._run_tool_call(wire,SimpleNamespace(id="1",name="bridge_submit_review",
+                            args={"project":"allowed","task":"Original"}))
+    result=json.loads(wire.responses[-1].response["output"])
+    path=tmp_path/"receipts"/(result["task_id"]+".json")
+    receipt=json.loads(path.read_text())
+    receipt["task"]="Changed"
+    path.write_text(json.dumps(receipt),encoding="utf-8")
+    await agent._run_tool_call(wire,SimpleNamespace(id="2",name="bridge_retry_review",
+                                args={"task_id":result["task_id"]}))
+    assert "receipt identity" in wire.responses[-1].response["output"].lower()
