@@ -12,14 +12,17 @@ Wiederholen nicht besser werden (API-Key, Modellname, Konfiguration),
 gehen sofort nach oben.
 """
 import asyncio
+import json
 import logging
 import re
-from typing import TYPE_CHECKING, Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable, Awaitable
 
 from google import genai
 from google.genai import types
 
 import dev_tools
+from bridge_client import BridgeClient, ReviewProposal, run_voice_tool, voice_declarations
 from config import AppConfig
 from reconnect import ReconnectPolicy, is_fatal
 
@@ -67,6 +70,8 @@ class GeminiLiveSession:
         enable_tools: bool = True,
         auto_reconnect: bool = True,
         policy: ReconnectPolicy | None = None,
+        on_bridge_approval: Callable[[ReviewProposal], Awaitable[bool]] | None = None,
+        bridge_receipt_dir: Path | None = None,
     ):
         self.config = config
         self.audio = audio
@@ -76,6 +81,11 @@ class GeminiLiveSession:
         # Discord-Bridge schaltet das ab: dort könnte jede Person im Kanal
         # pytest/git auf dem Host-Rechner auslösen.
         self.enable_tools = enable_tools
+        self.on_bridge_approval = on_bridge_approval
+        self.bridge_receipt_dir = Path(bridge_receipt_dir or Path("sessions") / "bridge-receipts")
+        self.bridge = (BridgeClient(config.bridge_command, config.bridge_projects)
+                       if enable_tools and config.bridge_enabled is True and config.bridge_command
+                       and config.bridge_projects and on_bridge_approval is not None else None)
         self.auto_reconnect = auto_reconnect
         self.policy = policy or ReconnectPolicy()
         self.session = None  # aktive Verbindung (für spätere Text-Einspeisung)
@@ -124,7 +134,8 @@ class GeminiLiveSession:
             # Function-Calling: feste Allowlist (dev_tools.py), keine freien
             # Kommandos -- das Modell wählt nur einen Namen aus einem Enum.
             tools=(
-                [types.Tool(function_declarations=[dev_tools.build_tool_declaration()])]
+                [types.Tool(function_declarations=[dev_tools.build_tool_declaration()] +
+                    (voice_declarations(self.config.bridge_projects) if self.bridge else []))]
                 if self.enable_tools
                 else None
             ),
@@ -304,19 +315,40 @@ class GeminiLiveSession:
         dessen Audio bis zu 30 s (dev_tools-Timeout) anhalten. Ein Task je
         Aufruf, damit tool_call_cancellation gezielt einzelne abbrechen kann."""
         for call in tool_call.function_calls or []:
+            if call.id and call.id in self._tool_tasks:
+                continue  # An in-flight duplicate must not launch another operation.
             task = asyncio.create_task(self._run_tool_call(session, call))
             key = call.id or str(id(task))
             self._tool_tasks[key] = task
-            task.add_done_callback(lambda _t, k=key: self._tool_tasks.pop(k, None))
+            task.add_done_callback(lambda t, k=key: self._forget_tool_task(k, t))
+
+    def _forget_tool_task(self, key, task):
+        # A cancelled connection's callback may run after a new connection
+        # has already reused the ID. Remove only the task that actually ended.
+        if self._tool_tasks.get(key) is task:
+            self._tool_tasks.pop(key)
 
     async def _run_tool_call(self, session, call) -> None:
         """Führt ein Allowlist-Kommando aus (dev_tools.run_tool wirft selbst
         nie) und schickt das Ergebnis zurück. Ein fehlschlagender Tool-Aufruf
         oder eine inzwischen geschlossene Verbindung darf die Sprach-Sitzung
         nie zum Absturz bringen (gleiches Prinzip wie BackgroundCritic.check())."""
-        command = (call.args or {}).get("command", "")
+        args = dict(call.args or {})
+        command = args.get("command", "") if call.name == dev_tools.TOOL_NAME else call.name
         try:
-            result_text = await dev_tools.run_tool(command)
+            if not self.enable_tools:
+                raise RuntimeError("Tools disabled")
+            if call.name.startswith("bridge_"):
+                if self.bridge is None:
+                    raise RuntimeError("Bridge disabled")
+                result = await run_voice_tool(self.bridge, call.name, args,
+                    approve=self.on_bridge_approval, receipt_dir=self.bridge_receipt_dir,
+                    notify=self.on_tool_call)
+                result_text = json.dumps(result, ensure_ascii=False)
+            elif call.name == dev_tools.TOOL_NAME:
+                result_text = await dev_tools.run_tool(command)
+            else:
+                raise RuntimeError("Unknown tool")
         except Exception as exc:
             result_text = f"Kommando konnte nicht ausgeführt werden: {exc}"
         if self.on_tool_call:

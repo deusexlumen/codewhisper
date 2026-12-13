@@ -1,7 +1,7 @@
 """Liest die Einstellungen aus config.json (oder Umgebungsvariable)."""
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -25,6 +25,10 @@ class AppConfig:
     # Discord-Voice-Bridge (discord_bridge.py) -- nur dort gebraucht
     discord_token: str = ""
     discord_voice_channel_id: int | None = None
+    # Explicit local-only opt-in for read-only Harness Bridge jobs.
+    bridge_enabled: bool = False
+    bridge_command: list[str] = field(default_factory=list)
+    bridge_projects: list[str] = field(default_factory=list)
 
     @classmethod
     def load(cls, config_path: str = "config.json") -> "AppConfig":
@@ -54,6 +58,11 @@ class AppConfig:
             session_resumption=data.get("session_resumption", cls.session_resumption),
             discord_token=data.get("discord_token") or os.environ.get("DISCORD_TOKEN", ""),
             discord_voice_channel_id=data.get("discord_voice_channel_id") or None,
+            bridge_enabled=data.get("bridge_enabled") is True,
+            bridge_command=data["bridge_command"] if isinstance(data.get("bridge_command"), list)
+                and all(isinstance(x, str) and x for x in data["bridge_command"]) else [],
+            bridge_projects=data["bridge_projects"] if isinstance(data.get("bridge_projects"), list)
+                and all(isinstance(x, str) and x for x in data["bridge_projects"]) else [],
         )
 
     @staticmethod

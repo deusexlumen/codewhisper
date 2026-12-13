@@ -15,6 +15,7 @@ import background_critic
 import code_context
 import duo_mode
 import session_memory
+from approval_ui import request_review_approval
 from audio_engine import AudioEngine, list_audio_devices
 from background_critic import BackgroundCritic
 from config import AppConfig
@@ -434,12 +435,22 @@ async def main(page: ft.Page):
         preview = result_text if len(result_text) <= 200 else result_text[:200] + " …"
         add_system_note(f"🔧 {command}: {preview}", color=ACCENT_TOOLS)
 
+    approval_lock = asyncio.Lock()
+
+    async def approve_bridge_review(proposal):
+        # Never stack model-generated confirmation dialogs.
+        if approval_lock.locked():
+            return False
+        async with approval_lock:
+            return await request_review_approval(page, proposal)
+
     session = GeminiLiveSession(
         config=config,
         audio=audio,
         on_status=handle_status,
         on_transcript=add_transcript_line,
         on_tool_call=handle_tool_call,
+        on_bridge_approval=approve_bridge_review,
     )
 
     def do_switch_role(_event) -> None:

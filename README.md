@@ -296,3 +296,33 @@ Eine App, mit der du per Sprache mit einer KI über deine Geschäftsideen oder d
 - Eigene künstliche Stimmen (zu langsam)
 - Wechsel zwischen zwei getrennten KI-Persönlichkeiten (technisch nicht sauber möglich)
 - Alles, was nicht dem Kern dient: keine Anmeldung, keine Cloud, kein Design-Feinschliff
+
+
+## Harness Bridge voice adapter (opt-in)
+
+The local app can list approved projects, submit read-only OpenCode reviews and retrieve
+their status. The Bridge owns the queue and persists task IDs. No apply/change tools
+are exposed; Discord has no tools. The adapter requires a Bridge version supporting
+both `request_id` and explicit `model` in its MCP schema, otherwise submission is refused.
+
+Set `bridge_enabled: true`, `bridge_command` to an argument array containing the absolute
+console Python path, the absolute path of the approved Bridge `scripts/bridge.py`, and
+`mcp`, and `bridge_projects` to exact approved project names. These are local settings,
+not model-controlled inputs. Defaults are disabled/empty. The adapter pins
+`opencode/deepseek-v4.1-flash-free`; if unavailable it must not select a different model.
+Gemini Live itself may incur charges under your existing account.
+
+Each new review requires an explicit local confirmation dialog showing the exact
+project, objective and new task ID. Repeated wording is not a retry key. Without
+confirmation (including timeout, dismissal, or Discord), no job is submitted.
+
+Before dispatch, an approved request receipt is saved in
+`sessions/bridge-receipts/<task_id>.json` and the task ID is shown locally.
+Use the task ID to retrieve status or request `bridge_retry_review`, which
+requires confirmation and resends only the exact saved request with the same ID.
+A cancelled Live tool call or lost connection is not a cancellation of an accepted
+durable job: check its saved ID; use the Bridge control center to explicitly cancel
+the job. No automatic replay. A queued status is not a completed review.
+
+The MCP transport and SDK tool wiring have offline tests. A real spoken Gemini Live
+roundtrip still requires explicit live acceptance.
