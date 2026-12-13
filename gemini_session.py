@@ -310,10 +310,18 @@ class GeminiLiveSession:
         dessen Audio bis zu 30 s (dev_tools-Timeout) anhalten. Ein Task je
         Aufruf, damit tool_call_cancellation gezielt einzelne abbrechen kann."""
         for call in tool_call.function_calls or []:
+            if call.id and call.id in self._tool_tasks:
+                continue  # An in-flight duplicate must not launch another operation.
             task = asyncio.create_task(self._run_tool_call(session, call))
             key = call.id or str(id(task))
             self._tool_tasks[key] = task
-            task.add_done_callback(lambda _t, k=key: self._tool_tasks.pop(k, None))
+            task.add_done_callback(lambda t, k=key: self._forget_tool_task(k, t))
+
+    def _forget_tool_task(self, key, task):
+        # A cancelled connection's callback may run after a new connection
+        # has already reused the ID. Remove only the task that actually ended.
+        if self._tool_tasks.get(key) is task:
+            self._tool_tasks.pop(key)
 
     async def _run_tool_call(self, session, call) -> None:
         """Führt ein Allowlist-Kommando aus (dev_tools.run_tool wirft selbst

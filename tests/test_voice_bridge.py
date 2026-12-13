@@ -67,3 +67,48 @@ def test_voice_config_is_opt_in_and_loads_fixed_command(tmp_path):
     assert cfg.bridge_command==["python","bridge.py","mcp"]
     assert cfg.bridge_projects==["allowed"]
     assert AppConfig(api_key="test").bridge_enabled is False
+
+@pytest.mark.asyncio
+async def test_duplicate_active_call_id_cannot_start_second_operation(tmp_path, monkeypatch):
+    import asyncio
+    agent,_=setup(tmp_path)
+    started=[]
+    gate=asyncio.Event()
+    async def run(session,call):
+        started.append(call.args)
+        await gate.wait()
+    monkeypatch.setattr(agent,"_run_tool_call",run)
+    def dispatch(text):
+        call=SimpleNamespace(id="same",name="bridge_submit_review",args={"project":"allowed","task":text})
+        agent._start_tool_calls(Session(),SimpleNamespace(function_calls=[call]))
+    try:
+        dispatch("Original")
+        dispatch("Changed duplicate")
+        await asyncio.sleep(0)
+        assert started==[{"project":"allowed","task":"Original"}]
+    finally:
+        gate.set()
+        await asyncio.sleep(0)
+        agent._cancel_tool_tasks()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_old_call_cannot_remove_new_call_with_same_id(tmp_path, monkeypatch):
+    import asyncio
+    agent,_=setup(tmp_path)
+    gate=asyncio.Event()
+    async def run(session,call):
+        await gate.wait()
+    monkeypatch.setattr(agent,"_run_tool_call",run)
+    msg=SimpleNamespace(function_calls=[SimpleNamespace(id="same",name="bridge_list_projects",args={})])
+    agent._start_tool_calls(Session(),msg)
+    old=agent._tool_tasks["same"]
+    agent._cancel_tool_tasks()
+    agent._start_tool_calls(Session(),msg)
+    new=agent._tool_tasks["same"]
+    try:
+        await asyncio.gather(old,return_exceptions=True)
+        assert agent._tool_tasks.get("same") is new
+    finally:
+        gate.set()
+        await asyncio.gather(new,return_exceptions=True)
