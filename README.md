@@ -296,3 +296,26 @@ Eine App, mit der du per Sprache mit einer KI über deine Geschäftsideen oder d
 - Eigene künstliche Stimmen (zu langsam)
 - Wechsel zwischen zwei getrennten KI-Persönlichkeiten (technisch nicht sauber möglich)
 - Alles, was nicht dem Kern dient: keine Anmeldung, keine Cloud, kein Design-Feinschliff
+
+
+## Harness Bridge voice adapter (opt-in)
+
+The local app can list approved projects, submit read-only OpenCode reviews and retrieve
+their status. The Bridge owns the queue and persists task IDs. No apply/change tools
+are exposed; Discord has no tools. The adapter requires a Bridge version supporting
+both `request_id` and explicit `model` in its MCP schema, otherwise submission is refused.
+
+Set `bridge_enabled: true`, `bridge_command` to an argument array containing the absolute
+console Python path, the absolute path of the approved Bridge `scripts/bridge.py`, and
+`mcp`, and `bridge_projects` to exact approved project names. These are local settings,
+not model-controlled inputs. Defaults are disabled/empty. The adapter pins
+`opencode/deepseek-v4.1-flash-free`; if unavailable it must not select a different model.
+Gemini Live itself may incur charges under your existing account.
+
+Identical project and objective text map to the same persistent request key even after
+a reconnect. To deliberately request a fresh review, specify a distinguishable objective
+(e.g. a new revision). A lost response is not a failure of the queued job; retry the same
+objective or query the returned task ID. A queued status is not a completed review.
+
+The MCP transport and SDK tool wiring have offline tests. A real spoken Gemini Live
+roundtrip still requires explicit live acceptance.

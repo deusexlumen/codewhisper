@@ -12,6 +12,7 @@ Wiederholen nicht besser werden (API-Key, Modellname, Konfiguration),
 gehen sofort nach oben.
 """
 import asyncio
+import json
 import logging
 import re
 from typing import TYPE_CHECKING, Callable
@@ -20,6 +21,7 @@ from google import genai
 from google.genai import types
 
 import dev_tools
+from bridge_client import BridgeClient, run_voice_tool, voice_declarations
 from config import AppConfig
 from reconnect import ReconnectPolicy, is_fatal
 
@@ -76,6 +78,9 @@ class GeminiLiveSession:
         # Discord-Bridge schaltet das ab: dort könnte jede Person im Kanal
         # pytest/git auf dem Host-Rechner auslösen.
         self.enable_tools = enable_tools
+        self.bridge = (BridgeClient(config.bridge_command, config.bridge_projects)
+                       if enable_tools and config.bridge_enabled is True and config.bridge_command
+                       and config.bridge_projects else None)
         self.auto_reconnect = auto_reconnect
         self.policy = policy or ReconnectPolicy()
         self.session = None  # aktive Verbindung (für spätere Text-Einspeisung)
@@ -124,7 +129,8 @@ class GeminiLiveSession:
             # Function-Calling: feste Allowlist (dev_tools.py), keine freien
             # Kommandos -- das Modell wählt nur einen Namen aus einem Enum.
             tools=(
-                [types.Tool(function_declarations=[dev_tools.build_tool_declaration()])]
+                [types.Tool(function_declarations=[dev_tools.build_tool_declaration()] +
+                    (voice_declarations(self.config.bridge_projects) if self.bridge else []))]
                 if self.enable_tools
                 else None
             ),
@@ -314,9 +320,20 @@ class GeminiLiveSession:
         nie) und schickt das Ergebnis zurück. Ein fehlschlagender Tool-Aufruf
         oder eine inzwischen geschlossene Verbindung darf die Sprach-Sitzung
         nie zum Absturz bringen (gleiches Prinzip wie BackgroundCritic.check())."""
-        command = (call.args or {}).get("command", "")
+        args = dict(call.args or {})
+        command = args.get("command", "") if call.name == dev_tools.TOOL_NAME else call.name
         try:
-            result_text = await dev_tools.run_tool(command)
+            if not self.enable_tools:
+                raise RuntimeError("Tools disabled")
+            if call.name.startswith("bridge_"):
+                if self.bridge is None:
+                    raise RuntimeError("Bridge disabled")
+                result = await run_voice_tool(self.bridge, call.name, args)
+                result_text = json.dumps(result, ensure_ascii=False)
+            elif call.name == dev_tools.TOOL_NAME:
+                result_text = await dev_tools.run_tool(command)
+            else:
+                raise RuntimeError("Unknown tool")
         except Exception as exc:
             result_text = f"Kommando konnte nicht ausgeführt werden: {exc}"
         if self.on_tool_call:

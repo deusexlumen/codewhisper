@@ -1,0 +1,69 @@
+﻿import hashlib
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import pytest
+from config import AppConfig
+from gemini_session import GeminiLiveSession
+
+AGENT=Path(__file__).with_name("fake_bridge_mcp.py")
+
+class Session:
+    def __init__(self):
+        self.responses=[]
+    async def send_tool_response(self, **kw):
+        self.responses.extend(kw["function_responses"])
+
+def setup(tmp_path, enabled=True, enable_tools=True):
+    config=AppConfig(api_key="test-key")
+    config.bridge_enabled=enabled
+    config.bridge_command=[sys.executable,str(AGENT),str(tmp_path)]
+    config.bridge_projects=["allowed"]
+    transcript=[]
+    session=GeminiLiveSession(config,object(),lambda _:None,
+                    on_tool_call=lambda name,result:transcript.append((name,result)),
+                    enable_tools=enable_tools)
+    return session,transcript
+
+def names(session):
+    return {f.name for tool in (session._build_config().tools or []) for f in tool.function_declarations}
+
+@pytest.mark.parametrize("enabled,enable_tools",[(False,True),(True,False)])
+@pytest.mark.asyncio
+async def test_voice_tools_disabled_and_direct_call_denied(tmp_path,enabled,enable_tools):
+    agent,_=setup(tmp_path,enabled,enable_tools)
+    assert "bridge_submit_review" not in names(agent)
+    wire=Session()
+    await agent._run_tool_call(wire,SimpleNamespace(id="1",name="bridge_submit_review",
+                            args={"project":"allowed","task":"Check"}))
+    assert "disabled" in wire.responses[0].response["output"].lower()
+    assert not (tmp_path/"jobs.json").exists()
+
+@pytest.mark.asyncio
+async def test_voice_retries_same_content_after_reconnect(tmp_path):
+    a,transcript=setup(tmp_path)
+    assert {"bridge_list_projects","bridge_submit_review","bridge_task_status"} <= names(a)
+    wire=Session()
+    args={"project":"allowed","task":"Check this synthetic project"}
+    await a._run_tool_call(wire,SimpleNamespace(id="1",name="bridge_submit_review",args=args))
+    result=json.loads(wire.responses[-1].response["output"])
+    assert result["status"]=="queued"
+    assert result["task_id"] in transcript[-1][1]
+    b,_=setup(tmp_path)
+    await b._run_tool_call(wire,SimpleNamespace(id="2",name="bridge_submit_review",args=args))
+    assert json.loads(wire.responses[-1].response["output"])==result
+    await b._run_tool_call(wire,SimpleNamespace(id="3",name="bridge_task_status",args={"task_id":result["task_id"]}))
+    assert json.loads(wire.responses[-1].response["output"])["task_id"]==result["task_id"]
+    assert len(json.loads((tmp_path/"jobs.json").read_text()))==1
+
+def test_voice_config_is_opt_in_and_loads_fixed_command(tmp_path):
+    path=tmp_path/"config.json"
+    path.write_text(json.dumps({"api_key":"test-key","bridge_enabled":True,
+        "bridge_command":["python","bridge.py","mcp"],"bridge_projects":["allowed"]}))
+    cfg=AppConfig.load(str(path))
+    assert cfg.bridge_enabled is True
+    assert cfg.bridge_command==["python","bridge.py","mcp"]
+    assert cfg.bridge_projects==["allowed"]
+    assert AppConfig(api_key="test").bridge_enabled is False

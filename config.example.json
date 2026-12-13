@@ -9,5 +9,8 @@
   "critic_check_every": 3,
   "session_resumption": true,
   "discord_token": "",
-  "discord_voice_channel_id": null
+  "discord_voice_channel_id": null,
+  "bridge_enabled": false,
+  "bridge_command": [],
+  "bridge_projects": []
 }
